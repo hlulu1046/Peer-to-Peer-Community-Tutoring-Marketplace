@@ -8,11 +8,13 @@
 (define-constant ERR_INSUFFICIENT_BALANCE (err u412))
 (define-constant ERR_INVALID_RATING (err u413))
 (define-constant ERR_DISPUTE_ACTIVE (err u414))
+(define-constant ERR_CANNOT_CANCEL (err u415))
 
 (define-data-var next-tutor-id uint u1)
 (define-data-var next-session-id uint u1)
 (define-data-var next-dispute-id uint u1)
 (define-data-var platform-fee-rate uint u250)
+(define-data-var cancellation-penalty-rate uint u1000)
 
 (define-map tutors
     uint
@@ -143,6 +145,49 @@
             })
             (var-set next-session-id (+ session-id u1))
             (ok session-id)
+        )
+    )
+)
+
+(define-public (cancel-session (session-id uint))
+    (let ((session-opt (map-get? sessions session-id)))
+        (asserts! (is-some session-opt) ERR_NOT_FOUND)
+        (let (
+                (session (unwrap-panic session-opt))
+                (tutor-opt (map-get? tutors (get tutor-id session)))
+            )
+            (asserts! (is-some tutor-opt) ERR_NOT_FOUND)
+            (let (
+                    (tutor (unwrap-panic tutor-opt))
+                    (session-amount (get amount session))
+                    (penalty (/ (* session-amount (var-get cancellation-penalty-rate))
+                        u10000
+                    ))
+                    (refund-amount (- session-amount penalty))
+                    (student-balance (default-to u0 (map-get? user-balances (get student session))))
+                    (tutor-balance (default-to u0 (map-get? user-balances (get owner tutor))))
+                )
+                (asserts! (is-eq tx-sender (get student session))
+                    ERR_UNAUTHORIZED
+                )
+                (asserts! (is-eq (get status session) "booked") ERR_CANNOT_CANCEL)
+                (map-set user-balances (get student session)
+                    (+ student-balance refund-amount)
+                )
+                (map-set user-balances (get owner tutor)
+                    (+ tutor-balance penalty)
+                )
+                (map-set sessions session-id
+                    (merge session {
+                        status: "cancelled",
+                        completed-at: (some stacks-block-height),
+                    })
+                )
+                (ok {
+                    refund: refund-amount,
+                    penalty: penalty,
+                })
+            )
         )
     )
 )
@@ -341,6 +386,10 @@
 
 (define-read-only (get-platform-fee-rate)
     (var-get platform-fee-rate)
+)
+
+(define-read-only (get-cancellation-penalty-rate)
+    (var-get cancellation-penalty-rate)
 )
 
 (define-read-only (get-next-ids)
